@@ -1,8 +1,11 @@
 name: Build et tests (Windows)
 
-# Lancement manuel seulement : rien ne tourne automatiquement.
+# Essai isolé : push limité à cette branche et à ce fichier, puis retour au mode manuel.
 on:
   workflow_dispatch:
+  push:
+    branches: [jasaron/winui-actions-proof]
+    paths: ['.github/workflows/build.yml']
 
 permissions:
   contents: read
@@ -11,6 +14,8 @@ jobs:
   build-test:
     runs-on: windows-latest
     timeout-minutes: 15
+    env:
+      WINAPP_CLI_TELEMETRY_OPTOUT: '1'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -60,7 +65,7 @@ jobs:
             $launch | Set-Content (Join-Path $evidence 'launch.json')
             if ($code -ne 0) { throw "Lancement WinUI : $code" }
             $appPid = [int](($launch | ConvertFrom-Json).pid)
-            if ($appPid -le 0) { throw 'PID de l’application manquant' }
+            if ($appPid -le 0) { throw 'PID application manquant' }
 
             function Assert-Count([string]$Expected) {
               winapp ui wait-for TexteCompteur --app $appPid --property Name --value $Expected --timeout 15000
