@@ -1,11 +1,8 @@
 name: Build et tests (Windows)
 
-# Essai isolé : push limité à cette branche et à ce fichier, puis retour au mode manuel.
+# Lancement manuel seulement : rien ne tourne automatiquement.
 on:
   workflow_dispatch:
-  push:
-    branches: [jasaron/winui-actions-proof]
-    paths: ['.github/workflows/build.yml']
 
 permissions:
   contents: read
