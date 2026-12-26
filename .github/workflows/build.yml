@@ -1,22 +1,30 @@
 name: Build et tests (Windows)
 
-# Lancement manuel seulement : rien ne tourne (ni ne coûte) tout seul.
+# Essai isolé : push limité à cette branche et à ce fichier, puis retour au mode manuel.
 on:
   workflow_dispatch:
+  push:
+    branches: [jasaron/winui-actions-proof]
+    paths: ['.github/workflows/build.yml']
+
+permissions:
+  contents: read
 
 jobs:
   build-test:
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           dotnet-version: 10.0.x
 
       - name: Cache NuGet
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.nuget/packages
           key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj') }}
@@ -27,3 +35,79 @@ jobs:
 
       - name: Build de l'app WinUI
         run: dotnet build src/Compteur.App/Compteur.csproj --configuration Debug -p:Platform=x64
+
+      - name: Installer WinApp CLI (Microsoft, v0.9.0)
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'winappcli-x64.zip'
+          $dir = Join-Path $env:RUNNER_TEMP 'winappcli'
+          Invoke-WebRequest 'https://github.com/microsoft/winappCli/releases/download/v0.9.0/winappcli-x64.zip' -OutFile $zip
+          $digest = (Get-FileHash $zip -Algorithm SHA256).Hash
+          if ($digest -ne '6532dd5f90eadc348f9a781dd181ef12a5ccb090e561497c6b754d30ba235915') { throw 'WinApp CLI : empreinte invalide' }
+          Expand-Archive $zip -DestinationPath $dir
+          $binary = @(Get-ChildItem $dir -Recurse -Filter winapp.exe -File)
+          if ($binary.Count -ne 1) { throw 'WinApp CLI : binaire introuvable ou ambigu' }
+          $binary[0].Directory.FullName | Out-File $env:GITHUB_PATH -Encoding utf8 -Append
+          & $binary[0].FullName --version
+
+      - name: Essai réel du compteur (0 / 1 / 2)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $evidence = Join-Path $env:RUNNER_TEMP 'winui-evidence'
+          New-Item -ItemType Directory -Force $evidence | Out-Null
+          $appPid = $null
+          try {
+            $launch = winapp run './src/Compteur.App/Compteur.csproj' -c Debug --arch x64 --no-build --detach --json
+            $code = $LASTEXITCODE
+            $launch | Set-Content (Join-Path $evidence 'launch.json')
+            if ($code -ne 0) { throw "Lancement WinUI : $code" }
+            $appPid = [int](($launch | ConvertFrom-Json).pid)
+            if ($appPid -le 0) { throw 'PID de l’application manquant' }
+
+            function Assert-Count([string]$Expected) {
+              winapp ui wait-for TexteCompteur --app $appPid --property Name --value $Expected --timeout 15000
+              if ($LASTEXITCODE -ne 0) { throw "Etat UI attendu introuvable : $Expected" }
+              "PASS: $Expected" | Tee-Object -FilePath (Join-Path $evidence 'assertions.txt') -Append
+            }
+
+            Assert-Count 'Aucun clic'
+            winapp ui invoke BoutonAjouter --app $appPid
+            if ($LASTEXITCODE -ne 0) { throw 'Premier clic : échec' }
+            Assert-Count '1 clic'
+            winapp ui invoke BoutonAjouter --app $appPid
+            if ($LASTEXITCODE -ne 0) { throw 'Deuxième clic : échec' }
+            Assert-Count '2 clics'
+
+            $shot = Join-Path $evidence 'compteur.png'
+            winapp ui screenshot --app $appPid --output $shot
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path $shot)) { throw 'Capture app manquante' }
+            Add-Type -AssemblyName System.Drawing
+            $bmp = [System.Drawing.Bitmap]::new($shot)
+            try {
+              $sample = [System.Drawing.Bitmap]::new($bmp, 32, 32)
+              try {
+                $colors = [System.Collections.Generic.HashSet[int]]::new()
+                for ($y=0; $y -lt 32; $y++) {
+                  for ($x=0; $x -lt 32; $x++) { [void]$colors.Add($sample.GetPixel($x, $y).ToArgb()) }
+                }
+                if ($bmp.Width -le 0 -or $bmp.Height -le 0 -or $colors.Count -lt 2) { throw 'Capture monochrome ou vide' }
+                "Capture PNG : $($bmp.Width)x$($bmp.Height), $($colors.Count) couleurs échantillonnées" | Tee-Object -FilePath (Join-Path $evidence 'assertions.txt') -Append
+              } finally { $sample.Dispose() }
+            } finally { $bmp.Dispose() }
+          } finally {
+            if ($appPid -and $appPid -gt 0) {
+              Stop-Process -Id $appPid -ErrorAction SilentlyContinue
+              Wait-Process -Id $appPid -Timeout 10 -ErrorAction SilentlyContinue
+              if (Get-Process -Id $appPid -ErrorAction SilentlyContinue) { throw 'Processus de test encore actif' }
+            }
+          }
+
+      - name: Conserver les preuves du test UI
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: winui-evidence-${{ github.run_id }}
+          path: ${{ runner.temp }}/winui-evidence/
+          retention-days: 7
+          if-no-files-found: warn
