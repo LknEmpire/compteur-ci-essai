@@ -1,8 +1,11 @@
 name: Build et tests (Windows)
 
-# Lancement manuel seulement : rien ne tourne automatiquement.
+# Essai isolé : push limité à cette branche et à ce fichier, puis retour au mode manuel.
 on:
   workflow_dispatch:
+  push:
+    branches: [jasaron/winui-actions-proof]
+    paths: ['.github/workflows/build.yml']
 
 permissions:
   contents: read
@@ -57,11 +60,12 @@ jobs:
           New-Item -ItemType Directory -Force $evidence | Out-Null
           $appPid = $null
           try {
-            $launch = winapp run './src/Compteur.App/Compteur.csproj' -c Debug --arch x64 --no-build --detach --json
+            $launch = winapp run './src/Compteur.App/Compteur.csproj' -c Debug --arch x64 --detach --json
             $code = $LASTEXITCODE
             $launch | Set-Content (Join-Path $evidence 'launch.json')
+            $launch | Write-Host
             if ($code -ne 0) { throw "Lancement WinUI : $code" }
-            $appPid = [int](($launch | ConvertFrom-Json).pid)
+            $appPid = [int]((($launch -join [Environment]::NewLine) | ConvertFrom-Json).ProcessId)
             if ($appPid -le 0) { throw 'PID application manquant' }
 
             function Assert-Count([string]$Expected) {
